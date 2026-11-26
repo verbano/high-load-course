@@ -8,7 +8,9 @@ class PacedRateLimiter(ratePerSecond: Int) {
         require(ratePerSecond > 0) { "Rate must be positive" }
     }
 
-    private val intervalNanos = (1_100_000_000L + ratePerSecond - 1) / ratePerSecond
+    // Evenly space permits so a limiter configured for N RPS can actually use
+    // all N permitted calls, including when the provider checks a rolling window.
+    private val intervalNanos = (1_000_000_000L + ratePerSecond - 1) / ratePerSecond
     private val lock = ReentrantLock(true)
     private var nextPermitNanos = System.nanoTime()
 
@@ -33,4 +35,5 @@ class PacedRateLimiter(ratePerSecond: Int) {
             lock.unlock()
         }
     }
+
 }
