@@ -28,6 +28,8 @@ class PaymentExternalSystemAdapterImpl(
 ) : PaymentExternalSystemAdapter {
 
     companion object {
+        private const val MAX_PAYMENT_ATTEMPTS = 3
+
         val logger = LoggerFactory.getLogger(PaymentExternalSystemAdapter::class.java)
 
         val emptyBody = RequestBody.create(null, ByteArray(0))
@@ -55,23 +57,40 @@ class PaymentExternalSystemAdapterImpl(
     override fun performPaymentAsync(paymentId: UUID, amount: Int, paymentStartedAt: Long, deadline: Long) {
         logger.warn("[$accountName] Submitting payment request for payment $paymentId")
 
-        val transactionId = UUID.randomUUID()
-
         val submissionDeadline = deadline - requestAverageProcessingTime.toMillis()
+        for (attempt in 1..MAX_PAYMENT_ATTEMPTS) {
+            if (attempt > 1) {
+                if (now() >= submissionDeadline) return
+                logger.info("[$accountName] Retrying payment $paymentId, attempt $attempt/$MAX_PAYMENT_ATTEMPTS")
+            }
+
+            val shouldRetry = performPaymentAttempt(paymentId, amount, paymentStartedAt, deadline, submissionDeadline)
+            if (!shouldRetry) return
+        }
+    }
+
+    private fun performPaymentAttempt(
+        paymentId: UUID,
+        amount: Int,
+        paymentStartedAt: Long,
+        deadline: Long,
+        submissionDeadline: Long,
+    ): Boolean {
+        val transactionId = UUID.randomUUID()
         val acquired = try {
             val remaining = submissionDeadline - now()
             remaining > 0 && paymentSlots.tryAcquire(remaining, TimeUnit.MILLISECONDS)
         } catch (e: InterruptedException) {
             Thread.currentThread().interrupt()
             rejectPayment(paymentId, transactionId, paymentStartedAt, "Interrupted while waiting for payment slot.")
-            return
+            return false
         }
         if (!acquired) {
             rejectPayment(paymentId, transactionId, paymentStartedAt, "Not enough time to wait for payment slot and process payment.")
-            return
+            return false
         }
 
-        try {
+        return try {
             performPaymentWithSlot(paymentId, amount, paymentStartedAt, deadline, submissionDeadline, transactionId)
         } finally {
             paymentSlots.release()
@@ -94,7 +113,7 @@ class PaymentExternalSystemAdapterImpl(
         deadline: Long,
         submissionDeadline: Long,
         transactionId: UUID,
-    ) {
+    ): Boolean {
 
         val rejectionReason = try {
             if (rateLimiter.acquire(submissionDeadline)) null else "Not enough time to wait for rate limit and process payment."
@@ -104,7 +123,7 @@ class PaymentExternalSystemAdapterImpl(
         }
         if (rejectionReason != null) {
             rejectPayment(paymentId, transactionId, paymentStartedAt, rejectionReason)
-            return
+            return false
         }
 
         // Вне зависимости от исхода оплаты важно отметить что она была отправлена.
@@ -126,18 +145,20 @@ class PaymentExternalSystemAdapterImpl(
                 paymentESService.update(paymentId) {
                     it.logProcessing(false, now(), transactionId, reason = "Payment deadline exceeded before HTTP call.")
                 }
-                return
+                return false
             }
             val call = client.newCall(request)
             call.timeout().timeout(remaining, TimeUnit.MILLISECONDS)
 
             val sample = Timer.start(meterRegistry)
             var outcome = "error"
+            var shouldRetry = false
             val body = try {
                 call.execute().use { response ->
                     try {
                         mapper.readValue(response.body?.string(), ExternalSysResponse::class.java).also {
                             outcome = if (response.isSuccessful && it.result) "success" else "failure"
+                            shouldRetry = response.isSuccessful && !it.result && it.message == "Temporary error"
                         }
                     } catch (e: Exception) {
                         logger.error("[$accountName] Invalid payment response for txId: $transactionId, payment: $paymentId, result code: ${response.code}")
@@ -155,6 +176,7 @@ class PaymentExternalSystemAdapterImpl(
             paymentESService.update(paymentId) {
                 it.logProcessing(body.result, now(), transactionId, reason = body.message)
             }
+            return shouldRetry
         } catch (e: Exception) {
             when (e) {
                 is SocketTimeoutException -> {
@@ -173,6 +195,7 @@ class PaymentExternalSystemAdapterImpl(
                 }
             }
         }
+        return false
     }
 
     override fun price() = properties.price
