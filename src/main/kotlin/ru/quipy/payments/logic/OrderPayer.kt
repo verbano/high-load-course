@@ -3,52 +3,46 @@ package ru.quipy.payments.logic
 import io.micrometer.core.instrument.MeterRegistry
 import io.micrometer.core.instrument.binder.jvm.ExecutorServiceMetrics
 import jakarta.annotation.PostConstruct
-import org.slf4j.Logger
+import jakarta.annotation.PreDestroy
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
 import org.slf4j.LoggerFactory
-import org.springframework.beans.factory.annotation.Autowired
+import org.springframework.beans.factory.annotation.Value
 import org.springframework.stereotype.Service
-import ru.quipy.common.utils.CallerBlockingRejectedExecutionHandler
 import ru.quipy.common.utils.NamedThreadFactory
 import ru.quipy.core.EventSourcingService
 import ru.quipy.payments.api.PaymentAggregate
-import java.time.Duration
-import java.util.*
+import java.util.UUID
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 
 @Service
-class OrderPayer {
-
+class OrderPayer(
+    private val paymentESService: EventSourcingService<UUID, PaymentAggregate, PaymentAggregateState>,
+    private val paymentService: PaymentService,
+    private val meterRegistry: MeterRegistry,
+    @Value("\${payment.max-in-flight}") maxInFlight: Int,
+) {
     companion object {
-        val logger: Logger = LoggerFactory.getLogger(OrderPayer::class.java)
-
-        private const val PAYMENT_WORKERS = 220
-
-        private const val PAYMENT_QUEUE_CAPACITY = 220
-        private val MAX_BACKPRESSURE_WAIT: Duration = Duration.ofSeconds(2)
+        private val logger = LoggerFactory.getLogger(OrderPayer::class.java)
+        private const val PAYMENT_WORKERS = 32
     }
 
-    @Autowired
-    private lateinit var paymentESService: EventSourcingService<UUID, PaymentAggregate, PaymentAggregateState>
-
-    @Autowired
-    private lateinit var paymentService: PaymentService
-
-    @Autowired
-    private lateinit var meterRegistry: MeterRegistry
-
-    private val paymentQueue = ArrayBlockingQueue<Runnable>(PAYMENT_QUEUE_CAPACITY)
-
+    private val capacity = Semaphore(maxInFlight)
     private val paymentExecutor = ThreadPoolExecutor(
-        PAYMENT_WORKERS,
-        PAYMENT_WORKERS,
-        0L,
-        TimeUnit.MILLISECONDS,
-        paymentQueue,
-        NamedThreadFactory("payment-submission-executor"),
-        CallerBlockingRejectedExecutionHandler(MAX_BACKPRESSURE_WAIT)
+        PAYMENT_WORKERS, PAYMENT_WORKERS, 0L, TimeUnit.MILLISECONDS,
+        ArrayBlockingQueue(maxInFlight), NamedThreadFactory("payment-submission-executor")
     )
+    private val dispatcher = paymentExecutor.asCoroutineDispatcher()
+    private val scope = CoroutineScope(SupervisorJob() + dispatcher + CoroutineExceptionHandler { _, error ->
+        logger.error("Payment processing failed", error)
+    })
 
     @PostConstruct
     fun bindExecutorMetrics() {
@@ -56,20 +50,20 @@ class OrderPayer {
             .bindTo(meterRegistry)
     }
 
-    fun processPayment(orderId: UUID, amount: Int, paymentId: UUID, deadline: Long): Long {
+    fun processPayment(orderId: UUID, amount: Int, paymentId: UUID, deadline: Long): Long? {
         val createdAt = System.currentTimeMillis()
-        paymentExecutor.submit {
-            val createdEvent = paymentESService.create {
-                it.create(
-                    paymentId,
-                    orderId,
-                    amount
-                )
-            }
+        if (!capacity.tryAcquire()) return null
+        scope.launch {
+            val createdEvent = paymentESService.create { it.create(paymentId, orderId, amount) }
             logger.trace("Payment ${createdEvent.paymentId} for order $orderId created.")
-
             paymentService.submitPaymentRequest(paymentId, amount, createdAt, deadline)
-        }
+        }.invokeOnCompletion { capacity.release() }
         return createdAt
+    }
+
+    @PreDestroy
+    fun shutdown() {
+        scope.cancel()
+        dispatcher.close()
     }
 }

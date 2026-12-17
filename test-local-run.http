@@ -1,4 +1,4 @@
-### Кейс 8 acc-9
+### Кейс 9 acc-12 100 RPS, 3000 покупок
 POST http://localhost:1234/test/run
 Content-Type: application/json
 
@@ -6,6 +6,42 @@ Content-Type: application/json
   "serviceName": "{{serviceName}}",
   "token": "{{token}}",
   "ratePerSecond": 100,
-  "testCount": 5000,
-  "processingTimeMillis": 20000
+  "testCount": 3000,
+  "processingTimeMillis": 50000
+}
+
+### Кейс 9 acc-12 500 RPS 15000 покупок
+POST http://localhost:1234/test/run
+Content-Type: application/json
+
+{
+  "serviceName": "{{serviceName}}",
+  "token": "{{token}}",
+  "ratePerSecond": 500,
+  "testCount": 15000,
+  "processingTimeMillis": 50000
+}
+
+### Кейс 9 acc-12 1000 RPS, 30000 покупок
+POST http://localhost:1234/test/run
+Content-Type: application/json
+
+{
+  "serviceName": "{{serviceName}}",
+  "token": "{{token}}",
+  "ratePerSecond": 1000,
+  "testCount": 30000,
+  "processingTimeMillis": 50000
+}
+
+### Кейс 9 acc-12 1000 RPS, 200000 покупок
+POST http://localhost:1234/test/run
+Content-Type: application/json
+
+{
+  "serviceName": "{{serviceName}}",
+  "token": "{{token}}",
+  "ratePerSecond": 1000,
+  "testCount": 200000,
+  "processingTimeMillis": 50000
 }
