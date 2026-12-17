@@ -15,7 +15,7 @@ class PacedRateLimiter(ratePerSecond: Int) {
     private var nextPermitNanos = System.nanoTime()
 
     @Throws(InterruptedException::class)
-    fun acquire(deadline: Long): Boolean {
+    fun acquire(deadline: Long, acquireSlot: (Long) -> Boolean = { true }): Boolean {
         val remainingMillis = deadline - System.currentTimeMillis()
         if (remainingMillis <= 0 || !lock.tryLock(remainingMillis, TimeUnit.MILLISECONDS)) return false
         try {
@@ -25,7 +25,8 @@ class PacedRateLimiter(ratePerSecond: Int) {
                 val now = System.nanoTime()
                 val waitNanos = nextPermitNanos - now
                 if (waitNanos <= 0) {
-                    nextPermitNanos = now + intervalNanos
+                    if (!acquireSlot(remaining)) return false
+                    nextPermitNanos = System.nanoTime() + intervalNanos
                     return true
                 }
                 if (waitNanos >= TimeUnit.MILLISECONDS.toNanos(remaining)) return false

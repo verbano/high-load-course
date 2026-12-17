@@ -6,7 +6,7 @@ import ru.quipy.common.utils.PacedRateLimiter
 
 @Service
 class IncomingPaymentRateLimiter(
-    @Value("\${payment.inbound-rate-limit-per-sec:11}") ratePerSecond: Int,
+    @Value("\${payment.inbound-rate-limit-per-sec:120}") ratePerSecond: Int,
 ) {
     private val limiter = PacedRateLimiter(ratePerSecond)
 
