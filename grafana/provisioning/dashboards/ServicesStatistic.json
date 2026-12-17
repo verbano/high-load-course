@@ -25,7 +25,14 @@
   "fiscalYearStartMonth": 0,
   "graphTooltip": 1,
   "id": 4,
-  "links": [],
+  "links": [
+    {
+      "title": "Оплаты",
+      "type": "link",
+      "url": "/d/highload-case-7/oplaty",
+      "keepTime": true
+    }
+  ],
   "liveNow": true,
   "panels": [
     {
